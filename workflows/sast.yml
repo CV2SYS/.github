@@ -1,0 +1,96 @@
+name: SAST
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: ["**"]
+
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+
+jobs:
+  CodeQL-Analysis:
+    name: CodeQL Analysis
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ${{ fromJson(needs.detect-languages.outputs.languages) }}
+    needs: detect-languages
+    if: needs.detect-languages.outputs.languages != '[]'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: ${{ matrix.language }}
+          queries: security-and-quality
+
+      - name: Autobuild
+        uses: github/codeql-action/autobuild@v3
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:${{ matrix.language }}"
+
+  detect-languages:
+    name: Detect Languages
+    runs-on: ubuntu-latest
+    outputs:
+      languages: ${{ steps.detect.outputs.languages }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Detect CodeQL-supported languages
+        id: detect
+        run: |
+          langs=()
+          # Check for common language indicators
+          if git ls-files '*.js' '*.ts' '*.jsx' '*.tsx' | grep -q .; then langs+=("javascript"); fi
+          if git ls-files '*.py' | grep -q .; then langs+=("python"); fi
+          if git ls-files '*.java' | grep -q .; then langs+=("java"); fi
+          if git ls-files '*.cs' | grep -q .; then langs+=("csharp"); fi
+          if git ls-files '*.cpp' '*.cc' '*.cxx' '*.c' '*.h' | grep -q .; then langs+=("cpp"); fi
+          if git ls-files '*.go' | grep -q .; then langs+=("go"); fi
+          if git ls-files '*.rb' | grep -q .; then langs+=("ruby"); fi
+          if git ls-files '*.swift' | grep -q .; then langs+=("swift"); fi
+          if [ ${#langs[@]} -eq 0 ]; then
+            echo "languages=[]" >> "$GITHUB_OUTPUT"
+          else
+            # Build JSON array
+            json="[$(printf '"%s",' "${langs[@]}" | sed 's/,$//')]" 
+            echo "languages=$json" >> "$GITHUB_OUTPUT"
+          fi
+
+  Semgrep-SAST:
+    name: Semgrep SAST
+    runs-on: ubuntu-latest
+    container:
+      image: semgrep/semgrep
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Semgrep
+        run: semgrep ci --sarif --output semgrep.sarif
+        env:
+          SEMGREP_RULES: >-
+            p/default
+            p/owasp-top-ten
+            p/cwe-top-25
+            p/secrets
+        continue-on-error: false
+
+      - name: Upload Semgrep SARIF results
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep
